@@ -1,17 +1,21 @@
 import {
   Document,
-  HeadingLevel,
   Packer,
   Paragraph,
   TextRun,
-  type IRunOptions,
 } from "docx";
 import {
   WrittenContractDraftSchema,
   type WrittenContractDraft,
 } from "@/lib/schemas/written-contract";
 
-type TextToken = { text: string; bold: boolean; break?: boolean };
+type TextToken = {
+  text: string;
+  bold: boolean;
+  italics?: boolean;
+  underline?: boolean;
+  break?: boolean;
+};
 
 function decodeEntities(value: string): string {
   const named: Record<string, string> = {
@@ -31,43 +35,45 @@ function decodeEntities(value: string): string {
   });
 }
 
-function classify(text: string): "heading" | "subheading" | "list" | "body" {
-  const trimmed = text.trim();
-  if (/^•/.test(trimmed)) return "list";
-  if (/^CAP\.?\s*\d+/i.test(trimmed)) return "heading";
-  if (/^(Art\.|ART\.|\d+([.)]|\s))/i.test(trimmed)) return "subheading";
-  if (trimmed.length <= 90 && trimmed === trimmed.toLocaleUpperCase("ro-RO")) {
-    return "heading";
-  }
-  return "body";
-}
-
-function parseBody(html: string): Array<{ tokens: TextToken[]; kind: ReturnType<typeof classify> }> {
+function parseBody(html: string): Array<{ tokens: TextToken[]; isList: boolean }> {
   const fragments = html.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) ?? [html];
   return fragments.flatMap((fragment) => {
+    const isList = /<li\b/i.test(fragment);
     const inner = fragment
       .replace(/^<p\b[^>]*>/i, "")
       .replace(/<\/p>$/i, "")
       .replace(/<b\b([^>]*)>/gi, "<strong$1>")
       .replace(/<\/b>/gi, "</strong>")
+      .replace(/<i\b([^>]*)>/gi, "<em$1>")
+      .replace(/<\/i>/gi, "</em>")
       .replace(/<br\s*\/?\s*>/gi, "\n")
       .replace(/<li\b[^>]*>/gi, "\n• ")
       .replace(/<\/li>/gi, "\n")
       .replace(/<\/(?:div|ul|ol)>/gi, "\n")
-      .replace(/<[^>]+>/g, (tag) => (/^<strong\b/i.test(tag) || /^<\/strong/i.test(tag) ? tag : ""));
+      .replace(/<[^>]+>/g, (tag) =>
+        /^(?:<\/?(?:strong|em|u)\b)/i.test(tag) ? tag : "",
+      );
     const tokens: TextToken[] = [];
-    const marker = /(<strong\b[^>]*>|<\/strong>|\n)/gi;
+    const marker = /(<(?:strong|em|u)\b[^>]*>|<\/(?:strong|em|u)>|\n)/gi;
     let bold = false;
+    let italics = false;
+    let underline = false;
     let cursor = 0;
     const append = (raw: string) => {
       const text = decodeEntities(raw.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ");
-      if (text) tokens.push({ text, bold });
+      if (text) tokens.push({ text, bold, italics, underline });
     };
     let match: RegExpExecArray | null;
     while ((match = marker.exec(inner)) !== null) {
       append(inner.slice(cursor, match.index));
-      if (match[0] === "\n") tokens.push({ text: "", bold: false, break: true });
-      else bold = /^<strong/i.test(match[0]);
+      if (match[0] === "\n") {
+        tokens.push({ text: "", bold, italics, underline, break: true });
+      } else {
+        const opening = !/^<\//.test(match[0]);
+        if (/strong/i.test(match[0])) bold = opening;
+        else if (/em/i.test(match[0])) italics = opening;
+        else underline = opening;
+      }
       cursor = marker.lastIndex;
     }
     append(inner.slice(cursor));
@@ -75,37 +81,27 @@ function parseBody(html: string): Array<{ tokens: TextToken[]; kind: ReturnType<
     while (tokens.at(-1)?.break) tokens.pop();
     const visible = tokens.filter((token) => !token.break).map((token) => token.text).join("").trim();
     if (!visible) return [];
-    return [{ tokens, kind: classify(visible) }];
+    return [{ tokens, isList }];
   });
 }
 
-function bodyParagraph(
-  tokens: TextToken[],
-  kind: "heading" | "subheading" | "list" | "body",
-): Paragraph {
-  const heading = kind === "heading";
+function bodyParagraph(tokens: TextToken[], isList: boolean): Paragraph {
   const runs: TextRun[] = [];
-  let firstTextToken = true;
   for (const token of tokens) {
     if (token.break) {
       runs.push(new TextRun({ break: 1 }));
       continue;
     }
-    const options: IRunOptions = {
+    runs.push(new TextRun({
       text: token.text,
-      bold: token.bold || heading || (kind === "subheading" && firstTextToken),
-      font: "Arial",
-      size: heading ? 28 : 24,
-    };
-    runs.push(new TextRun(options));
-    firstTextToken = false;
+      bold: token.bold,
+      italics: token.italics,
+      underline: token.underline ? {} : undefined,
+    }));
   }
   return new Paragraph({
     children: runs,
-    heading: heading ? HeadingLevel.HEADING_1 : undefined,
-    spacing: { before: heading ? 320 : kind === "subheading" ? 200 : 0, after: heading ? 140 : 100, line: 360 },
-    keepNext: heading || kind === "subheading",
-    indent: kind === "list" ? { left: 360 } : undefined,
+    indent: isList ? { left: 360 } : undefined,
   });
 }
 
@@ -137,7 +133,7 @@ export async function renderWrittenContractDocx(draft: WrittenContractDraft): Pr
     border: { bottom: { color: "B8B8B8", space: 1, style: "single", size: 4 } },
     spacing: { after: 200 },
   }));
-  children.push(...parseBody(document.body).map(({ tokens, kind }) => bodyParagraph(tokens, kind)));
+  children.push(...parseBody(document.body).map(({ tokens, isList }) => bodyParagraph(tokens, isList)));
 
   const doc = new Document({
     creator: "Rentapp",
