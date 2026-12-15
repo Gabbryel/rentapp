@@ -2123,6 +2123,8 @@ export default function WrittenContractForm({
   }, [baseState, generatedTemplate, initialBodyDirty]);
   const [state, setState] = useState<EditorState>(() => initialState);
   const [bodyDirty, setBodyDirty] = useState(initialBodyDirty);
+  const [exportingWord, setExportingWord] = useState(false);
+  const [wordExportError, setWordExportError] = useState<string | null>(null);
   const bodyDirtyRef = useRef(bodyDirty);
   const [loadedDraft, setLoadedDraft] = useState(false);
   const editorRef = useRef<HTMLDivElement | null>(null);
@@ -2549,6 +2551,48 @@ export default function WrittenContractForm({
   );
 
   const payloadJson = useMemo(() => JSON.stringify(payload), [payload]);
+
+  const handleWordExport = useCallback(async () => {
+    setExportingWord(true);
+    setWordExportError(null);
+    try {
+      const response = await fetch("/api/written-contract/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ document: payload }),
+      });
+      if (!response.ok) {
+        let message = "Nu am putut exporta contractul în Word.";
+        try {
+          const result = await response.json();
+          if (typeof result?.error === "string") message = result.error;
+        } catch {
+          // Păstrăm mesajul implicit pentru răspunsurile care nu sunt JSON.
+        }
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = window.document.createElement("a");
+      anchor.href = url;
+      const safeTitle = (state.title || "contract-scris")
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-zA-Z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      anchor.download = `${safeTitle || "contract-scris"}.docx`;
+      window.document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setWordExportError(
+        error instanceof Error ? error.message : "Nu am putut exporta contractul în Word.",
+      );
+    } finally {
+      setExportingWord(false);
+    }
+  }, [payload, state.title]);
 
   const resolvePdfPreview = useCallback(async () => {
     if (previewObjectUrlRef.current) {
@@ -3668,6 +3712,15 @@ export default function WrittenContractForm({
         <div className="flex items-center gap-3">
           <button
             type="button"
+            onClick={handleWordExport}
+            disabled={exportingWord}
+            className="rounded-md border border-foreground/20 px-3 py-2 text-sm font-medium text-foreground hover:bg-foreground/5 disabled:cursor-not-allowed disabled:opacity-60"
+            title="Descarcă documentul Word"
+          >
+            {exportingWord ? "Se exportă..." : "Exportă Word"}
+          </button>
+          <button
+            type="button"
             onClick={handlePrint}
             className="rounded-md border border-foreground/20 px-3 py-2 text-sm font-medium text-foreground hover:bg-foreground/5"
             title="Printează contractul scris"
@@ -3690,6 +3743,11 @@ export default function WrittenContractForm({
           </Link>
           <SaveButton label="Salvează documentul" />
         </div>
+        {wordExportError ? (
+          <p role="alert" className="w-full text-right text-sm text-red-600">
+            {wordExportError}
+          </p>
+        ) : null}
       </div>
     </form>
   );
