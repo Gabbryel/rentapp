@@ -35,7 +35,19 @@ function decodeEntities(value: string): string {
   });
 }
 
-function parseBody(html: string): Array<{ tokens: TextToken[]; isList: boolean }> {
+type ParagraphKind = "heading" | "subheading" | "list" | "body";
+
+function classifyParagraph(tokens: TextToken[]): ParagraphKind {
+  const text = tokens.filter((token) => !token.break).map((token) => token.text).join(" ").trim();
+  if (!text) return "body";
+  if (/^•/.test(text)) return "list";
+  if (/^CAP\.?\s*\d+/i.test(text)) return "heading";
+  if (/^(Art\.|ART\.|\d+([.)]|\s))/i.test(text)) return "subheading";
+  if (text.length <= 90 && text === text.toLocaleUpperCase("ro-RO")) return "heading";
+  return "body";
+}
+
+function parseBody(html: string): Array<{ tokens: TextToken[]; kind: ParagraphKind }> {
   const fragments = html.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) ?? [html];
   return fragments.flatMap((fragment) => {
     const isList = /<li\b/i.test(fragment);
@@ -81,12 +93,15 @@ function parseBody(html: string): Array<{ tokens: TextToken[]; isList: boolean }
     while (tokens.at(-1)?.break) tokens.pop();
     const visible = tokens.filter((token) => !token.break).map((token) => token.text).join("").trim();
     if (!visible) return [];
-    return [{ tokens, isList }];
+    return [{ tokens, kind: isList || /^•/.test(visible) ? "list" : classifyParagraph(tokens) }];
   });
 }
 
-function bodyParagraph(tokens: TextToken[], isList: boolean): Paragraph {
+function bodyParagraph(tokens: TextToken[], kind: ParagraphKind): Paragraph {
+  const size = kind === "heading" ? 28 : kind === "subheading" ? 25 : 24;
+  const emphasizeAll = kind === "heading";
   const runs: TextRun[] = [];
+  let firstTextToken = true;
   for (const token of tokens) {
     if (token.break) {
       runs.push(new TextRun({ break: 1 }));
@@ -94,14 +109,25 @@ function bodyParagraph(tokens: TextToken[], isList: boolean): Paragraph {
     }
     runs.push(new TextRun({
       text: token.text,
-      bold: token.bold,
+      bold: token.bold || emphasizeAll || (kind === "subheading" && firstTextToken),
       italics: token.italics,
       underline: token.underline ? {} : undefined,
+      font: "Arial",
+      size,
     }));
+    firstTextToken = false;
   }
+  const spacing = kind === "heading"
+    ? { before: 360, after: 240, line: 480 }
+    : kind === "subheading"
+      ? { before: 240, after: 160, line: 400 }
+      : kind === "list"
+        ? { before: 80, after: 160, line: 360 }
+        : { after: 240, line: 360 };
   return new Paragraph({
     children: runs,
-    indent: isList ? { left: 360 } : undefined,
+    spacing,
+    indent: kind === "list" ? { left: 560, hanging: 240 } : kind === "body" ? { left: 120, firstLine: 200 } : undefined,
   });
 }
 
@@ -109,7 +135,7 @@ export async function renderWrittenContractDocx(draft: WrittenContractDraft): Pr
   const document = WrittenContractDraftSchema.parse(draft);
   const children: Paragraph[] = [
     new Paragraph({
-      children: [new TextRun({ text: document.title.trim() || "Contract scris", bold: true, font: "Arial", size: 36 })],
+      children: [new TextRun({ text: document.title.trim() || "Contract scris", bold: true, font: "Arial", size: 40 })],
       alignment: "center",
       spacing: { after: 120 },
     }),
@@ -133,7 +159,7 @@ export async function renderWrittenContractDocx(draft: WrittenContractDraft): Pr
     border: { bottom: { color: "B8B8B8", space: 1, style: "single", size: 4 } },
     spacing: { after: 200 },
   }));
-  children.push(...parseBody(document.body).map(({ tokens, isList }) => bodyParagraph(tokens, isList)));
+  children.push(...parseBody(document.body).map(({ tokens, kind }) => bodyParagraph(tokens, kind)));
 
   const doc = new Document({
     creator: "Rentapp",
